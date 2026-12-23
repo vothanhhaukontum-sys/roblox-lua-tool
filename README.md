@@ -1,772 +1,706 @@
---// APVP HUB - FULL FIX LAG (1 NÚT) - Executor / LocalScript / Autoexec
-local AUTO_START = false   -- đổi thành true nếu muốn tự bật khi chạy script (autoexec)
+-- RecolorMod.client.lua
+-- Đặt vào: StarterPlayer > StarterPlayerScripts (LocalScript). RightCtrl hoặc nút COLOR để mở bảng.
 
-local Players    = game:GetService("Players")
-local Lighting   = game:GetService("Lighting")
-local RunService = game:GetService("RunService")
-local UIS        = game:GetService("UserInputService")
-local Stats      = game:GetService("Stats")
-local LP         = Players.LocalPlayer
-local Terrain    = workspace:FindFirstChildOfClass("Terrain")
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
 
--- chạy lại script -> dọn bản cũ, không bị chạy trùng
-local env = (getgenv and getgenv()) or _G
-if env.__BFFullCleanup then pcall(env.__BFFullCleanup) end
-
-local conns, alive, active, scanId, statusLabel = {}, true, false, 0, nil
-local function track(c) conns[#conns + 1] = c return c end
-
-local RANGE_MAP  = 500   -- đảo/model xa hơn mức này (studs) sẽ bị ẩn
-local RANGE_NEAR = 250   -- NPC + quái xa hơn mức này bị ẩn
-
---------------------------------------------------------------------
--- Cache folder (không FindFirstChild cho từng part)
---------------------------------------------------------------------
-local F = {}
-local function refreshFolders()
-    F.Map = workspace:FindFirstChild("Map")
-    F.WO  = workspace:FindFirstChild("_WorldOrigin")
-end
-refreshFolders()
-task.spawn(function()
-    while alive do task.wait(3); refreshFolders() end
-end)
-
-local PROTECT = { Locations = true, EnemySpawns = true, PlayerSpawns = true }
-
-local function isUnder(v, folder)
-    return folder ~= nil and v:IsDescendantOf(folder)
-end
-
-local function inEffectZone(v)
-    local wo = F.WO
-    if not wo or not v:IsDescendantOf(wo) then return false end
-    local top = v
-    while top.Parent and top.Parent ~= wo do top = top.Parent end
-    return not PROTECT[top.Name]
-end
-
--- chi tiết trang trí: part nhỏ, nhìn thấy, không va chạm, không tương tác (cỏ, lá, hoa...)
-local INTERACT = { "ClickDetector", "ProximityPrompt", "TouchTransmitter", "Script", "LocalScript" }
-local function isDecor(p)
-    if p.CanCollide or p.Transparency >= 1 or p.Size.Magnitude > 15 then return false end
-    if not isUnder(p, F.Map) then return false end
-    for _, cls in ipairs(INTERACT) do
-        if p:FindFirstChildWhichIsA(cls) then return false end
-    end
-    return true
-end
-
---------------------------------------------------------------------
--- Tối ưu từng object
---------------------------------------------------------------------
-local function optimize(v)
-    if v:IsA("Terrain") then return end
-
-    if v:IsA("BasePart") then
-        v.CastShadow = false
-        v.Material = Enum.Material.SmoothPlastic
-        v.Reflectance = 0
-        if v:IsA("MeshPart") then
-            v.RenderFidelity = Enum.RenderFidelity.Performance
-            v.TextureID = ""
-        end
-        if inEffectZone(v) then
-            v.Transparency = 1                  -- part hiệu ứng skill
-        elseif isDecor(v) then
-            v.LocalTransparencyModifier = 1     -- chi tiết trang trí
-        end
-
-    elseif v:IsA("Decal") or v:IsA("Texture") or v:IsA("SurfaceAppearance")
-            or v:IsA("Clothing") or v:IsA("ShirtGraphic") then
-        v:Destroy()
-
-    elseif v:IsA("SpecialMesh") then
-        v.TextureId = ""
-
-    elseif v:IsA("ParticleEmitter") then
-        v.Enabled = false
-        v.Rate = 0
-        v.Lifetime = NumberRange.new(0)         -- chặn cả Emit() của skill
-        v.Size = NumberSequence.new(0)
-
-    elseif v:IsA("Trail") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke")
-            or v:IsA("Sparkles") or v:IsA("Highlight") then
-        v.Enabled = false
-
-    elseif v:IsA("Explosion") then
-        v.BlastPressure = 1
-        v.BlastRadius = 1
-        v.Visible = false
-
-    elseif v:IsA("Light") then
-        v.Enabled = false
-
-    elseif v:IsA("PostEffect") then
-        v.Enabled = false
-
-    elseif v:IsA("Atmosphere") then
-        v.Density = 0
-        v.Haze = 0
-        v.Glare = 0
-
-    elseif v:IsA("Sky") then
-        v.CelestialBodiesShown = false
-        v.StarCount = 0
-
-    elseif v:IsA("Clouds") then
-        v:Destroy()
-    end
-end
-
---------------------------------------------------------------------
--- Object mới: hàng đợi + giới hạn thời gian mỗi frame (không tự gây lag)
---------------------------------------------------------------------
-local queue, qh, qt = {}, 1, 0
-local function enqueue(v)
-    if active then qt = qt + 1; queue[qt] = v end
-end
-track(workspace.DescendantAdded:Connect(enqueue))
-track(Lighting.DescendantAdded:Connect(enqueue))
-track(RunService.Heartbeat:Connect(function()
-    local t0 = os.clock()
-    while qh <= qt do
-        local v = queue[qh]
-        queue[qh] = nil
-        qh = qh + 1
-        pcall(optimize, v)
-        if os.clock() - t0 > 0.002 then break end
-    end
-    if qh > qt then qh, qt = 1, 0 end
-end))
-
-local function watch(prop, want)
-    track(Lighting:GetPropertyChangedSignal(prop):Connect(function()
-        if active and Lighting[prop] ~= want then Lighting[prop] = want end
-    end))
-end
-watch("GlobalShadows", false)
-watch("FogEnd", 9e9)
-watch("FogStart", 9e9)
-
---------------------------------------------------------------------
--- Culling: ẩn đảo / NPC / quái ở xa (đảo ngược được, không xoá gì)
---------------------------------------------------------------------
-local cullState = setmetatable({}, { __mode = "k" })
-
-local function setHidden(m, hide, noDecor)
-    cullState[m] = hide
-    local t0 = os.clock()
-    for _, d in ipairs(m:GetDescendants()) do
-        if d:IsA("BasePart") then
-            local keep = hide or (not noDecor and isDecor(d))
-            d.LocalTransparencyModifier = keep and 1 or 0
-        end
-        if os.clock() - t0 > 0.004 then task.wait(); t0 = os.clock() end
-    end
-end
-
-local function cullFolder(folder, range)
-    local cam = workspace.CurrentCamera
-    if not folder or not cam then return end
-    local pos = cam.CFrame.Position
-    for _, m in ipairs(folder:GetChildren()) do
-        if not alive then return end
-        if m:IsA("Model") then
-            local ok, dist = pcall(function()
-                return (m:GetPivot().Position - pos).Magnitude - m:GetExtentsSize().Magnitude / 2
-            end)
-            if ok then
-                local want = dist > range
-                if (cullState[m] or false) ~= want then pcall(setHidden, m, want) end
-            end
-        end
-    end
-end
-
-task.spawn(function()
-    while alive do
-        if active then
-            cullFolder(F.Map, RANGE_MAP)
-            cullFolder(workspace:FindFirstChild("NPCs"), RANGE_NEAR)
-            cullFolder(workspace:FindFirstChild("Enemies"), RANGE_NEAR)
-        end
-        task.wait(1.5)
-    end
-end)
-
---------------------------------------------------------------------
--- BẬT FULL
---------------------------------------------------------------------
-local function enable()
-    active = true
-    scanId = scanId + 1
-    local my = scanId
-
-    pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
-    pcall(function()
-        UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualityLevel.QualityLevel1
-    end)
-    if setfpscap then pcall(setfpscap, 0) end
-
-    pcall(function()
-        Lighting.GlobalShadows = false
-        Lighting.FogEnd = 9e9
-        Lighting.FogStart = 9e9
-        Lighting.ShadowSoftness = 0
-        Lighting.EnvironmentDiffuseScale = 0
-        Lighting.EnvironmentSpecularScale = 0
-    end)
-    pcall(function()
-        if sethiddenproperty then
-            sethiddenproperty(Lighting, "Technology", Enum.Technology.Compatibility)
-        end
-    end)
-    if Terrain then
-        pcall(function()
-            Terrain.WaterWaveSize = 0
-            Terrain.WaterWaveSpeed = 0
-            Terrain.WaterReflectance = 0
-            Terrain.WaterTransparency = 0
-            if sethiddenproperty then sethiddenproperty(Terrain, "Decoration", false) end
-        end)
-    end
-
-    if statusLabel then statusLabel.Text = "<b>Đang quét map...</b>" end
-    task.spawn(function()
-        for _, root in ipairs({ workspace, Lighting }) do
-            local list = root:GetDescendants()
-            local t0 = os.clock()
-            for _, v in ipairs(list) do
-                if my ~= scanId then return end
-                pcall(optimize, v)
-                if os.clock() - t0 > 0.004 then task.wait(); t0 = os.clock() end
-            end
-        end
-        if statusLabel and my == scanId then
-            statusLabel.Text = 'Xong! Đảo/quái ở xa <font color="#FF3B3B"><b>tự ẩn</b></font>. Texture đã xoá chỉ có lại khi rejoin.'
-        end
-    end)
-end
-
--------------------------------------------------------------------------------------------------------------------------- PHẦN NỐI UI MỚI
-local UserInputService = UIS
-local TweenService = game:GetService("TweenService")
-local UI_SIZE = 0.8 -- cỡ UI (1 = cỡ cũ)
-local LOGO_IMAGE = "" -- "rbxassetid://..." nếu bạn có logo riêng
-local playerGui = LP:WaitForChild("PlayerGui")
-
-for _, name in ipairs({ "ApvpHub", "ApvpHub_UI", "ApvpHub_TempUI" }) do
-	local old = playerGui:FindFirstChild(name)
-	if old then old:Destroy() end
-end
-
-local closed = false
-local uiConns = {}
-local function connect(signal, callback)
-	local c = signal:Connect(callback)
-	table.insert(uiConns, c)
-	return c
-end
-
----------------------------------------------------------------- UI
-local C = {
-	bg = Color3.fromRGB(10, 8, 12),
-	card = Color3.fromRGB(19, 12, 17),
-	dark = Color3.fromRGB(70, 8, 22),
-	red = Color3.fromRGB(255, 36, 68),
-	white = Color3.fromRGB(248, 244, 247),
-	muted = Color3.fromRGB(188, 180, 190),
+---------------------------------------------------------------- CONFIG
+local rgb = Color3.fromRGB
+local SKINS = { -- { ten, mau1, mau2, ... }: thêm/sửa màu ở đây
+	{ "Crimson", rgb(220, 20, 45) },
+	{ "Ruby Night", rgb(255, 30, 60), rgb(40, 0, 10) },
+	{ "Sunset", rgb(255, 90, 60), rgb(255, 190, 70), rgb(170, 50, 160) },
+	{ "Lava", rgb(255, 60, 0), rgb(255, 180, 0), rgb(60, 10, 0) },
+	{ "Gold", rgb(255, 200, 40), rgb(255, 245, 170) },
+	{ "Lemon", rgb(245, 255, 60) },
+	{ "Toxic", rgb(120, 255, 0), rgb(20, 70, 0) },
+	{ "Emerald", rgb(0, 220, 120), rgb(170, 255, 220) },
+	{ "Aqua", rgb(0, 240, 230) },
+	{ "Ice", rgb(120, 210, 255), rgb(245, 255, 255) },
+	{ "Ocean", rgb(0, 100, 255), rgb(0, 220, 255) },
+	{ "Deep Blue", rgb(20, 40, 210) },
+	{ "Galaxy", rgb(80, 40, 255), rgb(220, 60, 255), rgb(30, 10, 80) },
+	{ "Violet", rgb(160, 60, 255) },
+	{ "Sakura", rgb(255, 130, 190), rgb(255, 225, 240) },
+	{ "Neon Pink", rgb(255, 0, 160) },
+	{ "Candy", rgb(255, 100, 200), rgb(90, 220, 255) },
+	{ "Snow", rgb(250, 250, 255) },
+	{ "Shadow", rgb(15, 15, 20), rgb(90, 0, 130) },
+	{ "Rainbow", rgb(255, 0, 0), rgb(255, 220, 0), rgb(0, 255, 80), rgb(0, 160, 255), rgb(190, 0, 255) },
+	{ "Blood Moon", rgb(150, 0, 20), rgb(255, 90, 60), rgb(25, 0, 10) },
+	{ "Peach", rgb(255, 170, 130), rgb(255, 230, 200) },
+	{ "Mint", rgb(140, 255, 200), rgb(235, 255, 245) },
+	{ "Forest", rgb(30, 140, 60), rgb(180, 230, 90) },
+	{ "Aurora", rgb(40, 255, 170), rgb(60, 140, 255), rgb(170, 80, 255) },
+	{ "Thunder", rgb(255, 240, 80), rgb(80, 200, 255), rgb(255, 255, 255) },
+	{ "Plasma", rgb(255, 40, 220), rgb(60, 60, 255) },
+	{ "Magma Core", rgb(255, 130, 0), rgb(90, 0, 0), rgb(255, 230, 120) },
+	{ "Frost Fire", rgb(90, 200, 255), rgb(255, 100, 40) },
+	{ "Royal", rgb(70, 40, 190), rgb(255, 205, 60) },
+	{ "Silver", rgb(190, 200, 215), rgb(245, 248, 255) },
+	{ "Void", rgb(60, 0, 110), rgb(5, 0, 12), rgb(200, 120, 255) },
+	-- tông "áp lực": nền đen tương phản màu rực
+	{ "Demon King", rgb(255, 0, 25), rgb(10, 0, 0), rgb(130, 0, 0) },
+	{ "Black Flame", rgb(20, 0, 30), rgb(150, 0, 255), rgb(0, 0, 0) },
+	{ "Hellfire", rgb(255, 70, 0), rgb(15, 0, 0), rgb(255, 0, 0), rgb(255, 190, 0) },
+	{ "Black Lightning", rgb(0, 0, 0), rgb(255, 0, 60), rgb(0, 0, 0), rgb(255, 255, 255) },
+	{ "Abyss", rgb(0, 40, 90), rgb(0, 0, 5), rgb(0, 200, 255) },
+	{ "Reaper", rgb(120, 255, 180), rgb(0, 12, 8), rgb(0, 130, 90) },
+	{ "Dark Emperor", rgb(255, 180, 0), rgb(8, 6, 0), rgb(150, 0, 0) },
+	{ "Eclipse", rgb(255, 130, 20), rgb(0, 0, 0), rgb(0, 0, 0), rgb(255, 240, 200) },
+	{ "Venom", rgb(170, 0, 255), rgb(5, 0, 10), rgb(90, 255, 0) },
+	{ "White Wrath", rgb(255, 255, 255), rgb(255, 20, 40), rgb(0, 0, 0) },
 }
+local HAKI_KEYWORDS = { "haki", "buso", "aura", "armament", "enhancement" } -- viết thường
+local KIT_KEYWORDS = { "kitsune", "kit" } -- tên tool/model trái Kit (viết thường)
+-- { ten, chinh (than), toi (chi tiet toi), nhan (phan sang), phat sang (neon) }
+local KIT_SKINS = {
+	{ "Kit Galaxy", rgb(115, 60, 235), rgb(20, 12, 70), rgb(255, 120, 225), rgb(110, 225, 255) },
+	{ "Kit Red", rgb(200, 20, 40), rgb(45, 0, 8), rgb(255, 120, 35), rgb(255, 220, 110) },
+}
+local EFFECT_RANGE = 1000
+local REFRESH_TIME = 0.2
+local MENU_KEY = Enum.KeyCode.RightControl
+local AUTO_HIDE = true -- tự ẩn bảng sau khi chọn màu
+local CYCLE_TIME = 1.5 -- giây mỗi màu khi Auto cycle
+local OLD_SCRIPT_NAMES = { "RecolorMod", "RecolorMod.client", "KitGalaxy", "KitGalaxy.client" }
 
-local MONT = "rbxasset://fonts/families/Montserrat.json"
-local BOLD = Font.new(MONT, Enum.FontWeight.Bold)
-local HEAVY = Font.new(MONT, Enum.FontWeight.ExtraBold, Enum.FontStyle.Italic)
-local BODY = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Medium)
+---------------------------------------------------------------- STATE
+local weak = { __mode = "k" }
+local selected = nil -- nil = màu gốc
+local kitSkin = nil -- màu riêng khi dùng Kit
+local current = nil -- màu đang được tô
+local records = setmetatable({}, weak) -- [obj] = { orig = {}, painted = {} }
+local worldEffects = setmetatable({}, weak)
+local bodyBase = setmetatable({}, weak) -- màu da lúc spawn
+local hiddenSurfaces = {} -- [SurfaceAppearance] = parent cũ
 
-local function make(className, props, parent)
+---------------------------------------------------------------- COLOR
+local function mainColor()
+	return current[2]
+end
+
+local function makeSequence(skin)
+	local count = #skin - 1
+	if count == 1 then
+		return ColorSequence.new(skin[2])
+	end
+	local points = {}
+	for i = 1, count do
+		table.insert(points, ColorSequenceKeypoint.new((i - 1) / (count - 1), skin[i + 1]))
+	end
+	return ColorSequence.new(points)
+end
+
+local function setProp(obj, prop, value)
+	local rec = records[obj]
+	if not rec then
+		rec = { orig = {}, painted = {} }
+		records[obj] = rec
+	end
+	if rec.painted[prop] == nil or obj[prop] ~= rec.painted[prop] then
+		rec.orig[prop] = obj[prop] -- game vừa đổi giá trị: lưu làm gốc mới
+	end
+	obj[prop] = value
+	rec.painted[prop] = obj[prop]
+end
+
+local function restoreAll()
+	for obj, rec in pairs(records) do
+		for prop, painted in pairs(rec.painted) do
+			if obj[prop] == painted then
+				obj[prop] = rec.orig[prop]
+			end
+		end
+	end
+	for surface, parent in pairs(hiddenSurfaces) do
+		surface.Parent = parent
+	end
+	table.clear(records)
+	table.clear(hiddenSurfaces)
+end
+
+---------------------------------------------------------------- PAINT
+local function paintEffect(obj)
+	if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+		setProp(obj, "Color", makeSequence(current))
+	elseif obj:IsA("Light") or obj:IsA("Smoke") then
+		setProp(obj, "Color", mainColor())
+	elseif obj:IsA("Fire") then
+		setProp(obj, "Color", mainColor())
+		setProp(obj, "SecondaryColor", current[#current])
+	elseif obj:IsA("Sparkles") then
+		setProp(obj, "SparkleColor", mainColor())
+	elseif obj:IsA("Highlight") then
+		setProp(obj, "FillColor", mainColor())
+		setProp(obj, "OutlineColor", current[#current])
+	end
+end
+
+-- Kit: chia màu theo độ sáng gốc của từng part để giữ được các lớp
+local function toneFor(part)
+	if current ~= kitSkin then
+		return mainColor()
+	end
+	if part.Material == Enum.Material.Neon then
+		local wave = (math.sin(os.clock() * 3 + part.Size.Magnitude) + 1) / 2
+		return current[5]:Lerp(current[4], wave)
+	end
+	local rec = records[part]
+	local base = (rec and rec.orig.Color) or part.Color
+	local light = base.R * 0.3 + base.G * 0.59 + base.B * 0.11
+	if light < 0.3 then
+		return current[3]
+	elseif light > 0.75 then
+		return current[4]
+	end
+	return current[2]
+end
+
+local function paintPart(part)
+	setProp(part, "Color", toneFor(part))
+	if part:IsA("UnionOperation") then
+		setProp(part, "UsePartColor", true)
+	elseif part:IsA("MeshPart") then
+		setProp(part, "TextureID", "") -- bỏ texture để ăn màu
+	end
+	for _, child in ipairs(part:GetChildren()) do
+		if child:IsA("SpecialMesh") then
+			setProp(child, "TextureId", "")
+		elseif child:IsA("Decal") then
+			setProp(child, "Color3", mainColor())
+		elseif child:IsA("SurfaceAppearance") then
+			hiddenSurfaces[child] = part
+			child.Parent = nil
+		end
+	end
+end
+
+---------------------------------------------------------------- DETECT
+local function hasHakiName(name)
+	local lower = string.lower(name)
+	for _, word in ipairs(HAKI_KEYWORDS) do
+		if string.find(lower, word, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function hasKitName(name)
+	local lower = string.lower(name)
+	for _, word in ipairs(KIT_KEYWORDS) do
+		if string.find(lower, word, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isUsingKit(character)
+	for _, child in ipairs(character:GetChildren()) do
+		if (child:IsA("Tool") or child:IsA("Model")) and hasKitName(child.Name) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isToolOrHaki(obj, character)
+	local node = obj
+	while node and node ~= character and node ~= game do
+		if node:IsA("Tool") or hasHakiName(node.Name) or (kitSkin and hasKitName(node.Name)) then
+			return true
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+-- haki trên cơ thể: part đổi màu/vật liệu so với lúc spawn
+local function isBodyHaki(part, character)
+	local base = bodyBase[part]
+	if part.Parent ~= character or not base then
+		return false
+	end
+	local rec = records[part]
+	if rec and part.Color == rec.painted.Color then
+		return true
+	end
+	return part.Color ~= base.color or part.Material ~= base.material
+end
+
+local function paintCharacterObject(obj, character)
+	if obj:IsA("BasePart") then
+		if obj.Name == "HumanoidRootPart" then
+			return
+		end
+		if obj.Material == Enum.Material.Neon or isToolOrHaki(obj, character) or isBodyHaki(obj, character) then
+			paintPart(obj)
+		end
+	else
+		paintEffect(obj)
+	end
+end
+
+local function paintWorldObject(obj)
+	if obj:IsA("BasePart") then
+		paintPart(obj)
+	else
+		paintEffect(obj)
+	end
+end
+
+---------------------------------------------------------------- REFRESH
+---------------------------------------------------------------- KIT AURA
+local aura = {} -- các object hiệu ứng đang gắn
+local auraSkin = nil
+
+local function addAuraObject(className, parent, props)
 	local obj = Instance.new(className)
-	for k, v in pairs(props) do (obj :: any)[k] = v end
+	for k, v in pairs(props) do
+		obj[k] = v
+	end
+	obj.Name = "KitAura"
 	obj.Parent = parent
+	table.insert(aura, obj)
 	return obj
 end
 
-local function box(className, x, y, w, h, parent, props)
-	local p = props or {}
-	p.Position = UDim2.fromOffset(x, y)
-	p.Size = UDim2.fromOffset(w, h)
-	p.BorderSizePixel = 0
-	return make(className, p, parent)
+local function removeAura()
+	for _, obj in ipairs(aura) do
+		obj:Destroy()
+	end
+	table.clear(aura)
+	auraSkin = nil
 end
 
-local function round(obj, radius)
-	make("UICorner", { CornerRadius = UDim.new(0, radius) }, obj)
-end
-
-local function stroke(obj, thickness, transparency, color)
-	return make("UIStroke", {
-		Color = color or C.red,
-		Thickness = thickness,
-		Transparency = transparency or 0,
-		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-	}, obj)
-end
-
--- Viền neon chuyển sắc trắng -> đỏ -> đỏ tối
-local function neon(obj, thickness)
-	local s = stroke(obj, thickness, 0, Color3.new(1, 1, 1))
-	make("UIGradient", {
-		Rotation = 25,
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(230, 205, 220)),
-			ColorSequenceKeypoint.new(0.25, C.dark),
-			ColorSequenceKeypoint.new(0.65, C.red),
-			ColorSequenceKeypoint.new(1, C.red),
-		}),
-	}, s)
-	return s
-end
-
-local function shade(obj, top, bottom)
-	obj.BackgroundColor3 = Color3.new(1, 1, 1)
-	make("UIGradient", { Rotation = 90, Color = ColorSequence.new(top, bottom) }, obj)
-end
-
-local function label(parent, x, y, w, h, value, size, font, color, center)
-	return box("TextLabel", x, y, w, h, parent, {
-		BackgroundTransparency = 1,
-		Text = value,
-		TextSize = size,
-		FontFace = font,
-		TextColor3 = color or C.white,
-		TextXAlignment = center and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left,
+local function buildAura(root, skin)
+	local colors = makeSequence(skin)
+	addAuraObject("ParticleEmitter", root, { -- tia sao
+		Color = colors, LightEmission = 1, Rate = 25,
+		Size = NumberSequence.new(0.35, 0), Lifetime = NumberRange.new(0.6, 1.4),
+		Speed = NumberRange.new(2, 5), SpreadAngle = Vector2.new(180, 180),
+	})
+	addAuraObject("ParticleEmitter", root, { -- quầng mờ
+		Color = colors, LightEmission = 0.8, Rate = 8,
+		Size = NumberSequence.new(2.5, 4), Transparency = NumberSequence.new(0.85, 1),
+		Lifetime = NumberRange.new(0.8, 1.2), Speed = NumberRange.new(0, 1),
+	})
+	addAuraObject("PointLight", root, { Color = skin[5], Range = 12, Brightness = 1.5 })
+	local top = addAuraObject("Attachment", root, { Position = Vector3.new(0, 1.2, 0) })
+	local bottom = addAuraObject("Attachment", root, { Position = Vector3.new(0, -1.8, 0) })
+	addAuraObject("Trail", root, { -- vệt khi di chuyển
+		Attachment0 = top, Attachment1 = bottom, Color = colors, LightEmission = 1,
+		Transparency = NumberSequence.new(0.35, 1), Lifetime = 0.35,
 	})
 end
 
-local function divider(parent, x, y, h)
-	box("Frame", x, y, 2, h, parent, { BackgroundColor3 = C.red })
-end
-
-local function logo(parent, x, y, size)
-	local holder = box("Frame", x, y, size, size, parent, { BackgroundTransparency = 1 })
-	if LOGO_IMAGE ~= "" then
-		box("ImageLabel", 0, 0, size, size, holder, {
-			BackgroundTransparency = 1, Image = LOGO_IMAGE,
-		})
+local function updateAura(character)
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local wanted = (current and current == kitSkin and root) and current or nil
+	if wanted == auraSkin and (not aura[1] or aura[1].Parent == root) then
 		return
 	end
-	local ring = box("Frame", 0, size * 0.34, size, size * 0.32, holder, {
-		BackgroundTransparency = 1, Rotation = -24,
-	})
-	make("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
-	stroke(ring, 2)
-	local a = label(holder, 0, 0, size, size, "A", math.floor(size * 0.92), HEAVY, C.white, true)
-	stroke(a, 1, 0.2).ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
-end
-
-local gui = Instance.new("ScreenGui")
-gui.Name = "ApvpHub"
-gui.ResetOnSpawn = false
-gui.DisplayOrder = 999
-gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-local okParent = pcall(function()
-	gui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
-end)
-if not okParent or not gui.Parent then gui.Parent = playerGui end
-
--- Bảng chính (kích thước thiết kế 500 x 268)
-local main = box("Frame", 12, 8, 500, 268, gui, { Active = true })
-shade(main, Color3.fromRGB(16, 10, 15), C.bg)
-round(main, 14)
-neon(main, 2.5)
-local mainScale = make("UIScale", {}, main)
-
--- Thanh tiêu đề
-local top = box("Frame", 0, 0, 500, 46, main, { BackgroundTransparency = 1, Active = true })
-logo(top, 12, 4, 40)
-divider(top, 66, 11, 24)
-label(top, 78, 0, 88, 46, "Apvp Hub", 15, BOLD)
-divider(top, 169, 14, 18)
-local fpsText = label(top, 172, 0, 68, 46, "FPS --", 14, BOLD, C.white, true)
-divider(top, 241, 14, 18)
-local pingText = label(top, 244, 0, 66, 46, "--ms", 14, BOLD, C.white, true)
-divider(top, 311, 14, 18)
-local ramText = label(top, 314, 0, 90, 46, "--MB", 14, BOLD, C.white, true)
-box("Frame", 8, 46, 484, 1, main, { BackgroundColor3 = C.red, BackgroundTransparency = 0.5 })
-
-local function topButton(symbol, x, fill, color)
-	local b = box("TextButton", x, 8, 36, 30, top, {
-		BackgroundColor3 = fill, Text = symbol, TextColor3 = color,
-		FontFace = BOLD, TextSize = 18, AutoButtonColor = false,
-	})
-	round(b, 7)
-	local s = stroke(b, 1.5, 0.3)
-	connect(b.MouseEnter, function() s.Transparency = 0 end)
-	connect(b.MouseLeave, function() s.Transparency = 0.3 end)
-	return b
-end
-
-local minimize = topButton("–", 410, C.card, C.white)
-local closeButton = topButton("X", 454, C.dark, C.red)
-
--- Nút FULL (neo ở tâm để hiệu ứng bấm co đều)
-local glow = box("Frame", 250, 102, 476, 96, main, {
-	AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1,
-})
-round(glow, 14)
-local glowStroke = stroke(glow, 6, 0.82)
-
-local full = box("TextButton", 250, 102, 476, 96, main, {
-	AnchorPoint = Vector2.new(0.5, 0.5), Text = "", AutoButtonColor = false,
-})
-shade(full, Color3.fromRGB(14, 9, 13), Color3.fromRGB(58, 9, 22))
-round(full, 14)
-neon(full, 2)
-local fullScale = make("UIScale", {}, full)
-
--- Vệt chéo trang trí
-for i = 0, 2 do
-	box("Frame", 426 + i * 13, 66, 7, 30, full, {
-		BackgroundColor3 = C.red, BackgroundTransparency = 0.25 + i * 0.2, Rotation = 40,
-	})
-end
-label(full, 432, 30, 30, 30, "✦", 24, BODY, C.white, true)
-
-local ring = box("Frame", 14, 39, 76, 20, full, { BackgroundTransparency = 1, Rotation = -24 })
-make("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
-stroke(ring, 2)
-local icon = box("Frame", 24, 20, 56, 56, full, { BackgroundColor3 = C.card })
-make("UICorner", { CornerRadius = UDim.new(1, 0) }, icon)
-stroke(icon, 3)
-local bang = label(icon, 0, 0, 56, 56, "!", 32, HEAVY, C.white, true)
-local check = box("Frame", 0, 0, 56, 56, icon, { BackgroundTransparency = 1, Visible = false })
-box("Frame", 20, 32, 16, 6, check, {
-	AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.white, Rotation = 45,
-})
-box("Frame", 33, 27, 28, 6, check, {
-	AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.white, Rotation = -48,
-})
-divider(full, 101, 20, 56)
-
-local fullText = label(full, 108, 26, 320, 44, 'BẬT <font color="#FF2444">FULL</font> FIX LAG', 25, HEAVY, C.white, true)
-fullText.RichText = true
-local subText = label(full, 108, 63, 320, 20, "", 14, BODY, C.muted, true)
-
--- Dòng trạng thái
-local info = box("Frame", 18, 163, 22, 22, main, { BackgroundColor3 = C.card })
-make("UICorner", { CornerRadius = UDim.new(1, 0) }, info)
-stroke(info, 2)
-label(info, 0, 0, 22, 22, "!", 15, BOLD, C.red, true)
-local status = label(main, 50, 155, 438, 38, 'Bấm 1 lần là bật hết. Tiêu đề đỏ = <font color="#FF4040"><b>ping &gt; 200ms</b></font> (lag mạng, script không fix được).', 13, BODY, C.muted)
-status.TextWrapped = true
-status.RichText = true
-statusLabel = status
-
--- Hàng phím
-local keys = {}
-local function keyCap(name, code, x, w)
-	local k = box("Frame", x, 204, w, 52, main)
-	k.BackgroundColor3 = C.card
-	round(k, 11)
-	local s = neon(k, 2)
-	label(k, 0, 0, w, 52, name, name == "✦  SPACE" and 18 or 22, HEAVY, C.white, true)
-	table.insert(keys, { frame = k, stroke = s, code = code })
-end
-keyCap("W", Enum.KeyCode.W, 15, 66)
-keyCap("A", Enum.KeyCode.A, 91, 66)
-keyCap("S", Enum.KeyCode.S, 167, 66)
-keyCap("D", Enum.KeyCode.D, 243, 66)
-keyCap("✦  SPACE", Enum.KeyCode.Space, 319, 166)
-
--- Thanh thu nhỏ
-local mini = box("TextButton", 12, 8, 236, 66, gui, {
-	BackgroundTransparency = 1, Text = "", AutoButtonColor = false, Visible = false,
-})
-local miniScale = make("UIScale", {}, mini)
-local miniBody = box("Frame", 44, 9, 190, 48, mini, { BackgroundColor3 = C.bg })
-round(miniBody, 12)
-neon(miniBody, 2)
-label(miniBody, 30, 5, 130, 21, "Apvp Hub", 15, BOLD)
-local miniStats = label(miniBody, 30, 26, 130, 17, "FPS -- | --ms", 13, BODY, C.muted)
-label(miniBody, 164, 0, 20, 48, "▶", 14, BOLD, C.red, true)
-local miniLogo = box("Frame", 2, 2, 62, 62, mini, { BackgroundColor3 = C.card })
-make("UICorner", { CornerRadius = UDim.new(1, 0) }, miniLogo)
-stroke(miniLogo, 2.5)
-logo(miniLogo, 7, 7, 48)
-local dot = box("Frame", 49, 2, 13, 13, mini, { BackgroundColor3 = C.red })
-make("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
-
----------------------------------------------------------------- TRANG TRÍ
--- Chỉ là hình ảnh. ZIndex = 0 để luôn nằm dưới chữ.
-do
-	local tweens = {}
-	local function loop(obj, seconds, goal, reverses, delayTime)
-		local t = TweenService:Create(obj, TweenInfo.new(seconds, Enum.EasingStyle.Sine,
-			Enum.EasingDirection.InOut, -1, reverses, delayTime or 0), goal)
-		t:Play()
-		table.insert(tweens, t)
+	removeAura()
+	if wanted then
+		buildAura(root, wanted)
+		auraSkin = wanted
 	end
-	gui.Destroying:Connect(function()
-		for _, t in ipairs(tweens) do t:Cancel() end
-	end)
+end
 
-	local function overlay(parent, radius, color)
-		local f = make("Frame", {
-			Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, ZIndex = 0,
-			BackgroundColor3 = color,
-		}, parent)
-		round(f, radius)
-		return f
+local function updateCurrent(character)
+	local wanted = selected
+	if kitSkin and character and isUsingKit(character) then
+		wanted = kitSkin
 	end
-
-	local function fade(obj, rotation, points)
-		local keypoints = {}
-		for _, p in ipairs(points) do
-			table.insert(keypoints, NumberSequenceKeypoint.new(p[1], p[2]))
-		end
-		return make("UIGradient", {
-			Rotation = rotation, Transparency = NumberSequence.new(keypoints),
-		}, obj)
+	if wanted ~= current then
+		restoreAll()
+		current = wanted
 	end
+end
 
-	-- Quầng sáng đỏ nhiều lớp
-	local function halo(parent, radius)
-		for i, alpha in ipairs({ 0.78, 0.88, 0.94 }) do
-			local f = overlay(parent, radius, C.red)
-			f.BackgroundTransparency = 1
-			stroke(f, i * 4, alpha)
+local function refresh()
+	local character = player.Character
+	updateCurrent(character)
+	updateAura(character)
+	if not (current and character) then
+		return
+	end
+	for _, obj in ipairs(character:GetDescendants()) do
+		paintCharacterObject(obj, character)
+	end
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	if backpack then
+		for _, obj in ipairs(backpack:GetDescendants()) do
+			paintCharacterObject(obj, character)
 		end
 	end
-
-	-- Vệt bóng kính ở mép trên
-	local function gloss(parent, width)
-		local line = make("Frame", {
-			Position = UDim2.new(0, 12, 0, 2), Size = UDim2.fromOffset(width - 24, 1),
-			BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 0,
-		}, parent)
-		fade(line, 0, { { 0, 1 }, { 0.2, 0.25 }, { 0.5, 0.85 }, { 0.8, 0.2 }, { 1, 1 } })
-	end
-
-	halo(main, 14)
-	halo(miniBody, 12)
-	gloss(main, 500)
-	gloss(full, 476)
-	gloss(miniBody, 190)
-
-	-- Ánh đỏ hắt từ góc dưới phải
-	fade(overlay(main, 14, C.red), 35, { { 0, 1 }, { 0.55, 1 }, { 1, 0.7 } })
-	fade(overlay(full, 14, C.red), 15, { { 0, 0.88 }, { 0.35, 1 }, { 0.7, 1 }, { 1, 0.55 } })
-
-	-- Vệt sáng quét ngang nút FULL
-	local shine = fade(overlay(full, 14, Color3.new(1, 1, 1)), 20,
-		{ { 0, 1 }, { 0.42, 1 }, { 0.5, 0.86 }, { 0.58, 1 }, { 1, 1 } })
-	shine.Offset = Vector2.new(-1, 0)
-	loop(shine, 1.4, { Offset = Vector2.new(1, 0) }, false, 1.8)
-
-	-- Vòng icon phát sáng nhịp nhàng
-	local pulse = overlay(icon, 28, C.red)
-	pulse.BackgroundTransparency = 1
-	loop(stroke(pulse, 8, 0.65), 1.1, { Transparency = 0.93 }, true)
-
-	-- Ngôi sao lấp lánh
-	for _, s in ipairs({ { 14, 8, 18 }, { 84, 70, 12 }, { 400, 12, 13 } }) do
-		local star = label(full, s[1], s[2], s[3], s[3], "✦", s[3], BODY, C.white, true)
-		loop(star, 0.9, { TextTransparency = 0.8 }, true, s[3] / 20)
-	end
-
-	-- Phím nổi khối
-	for _, item in ipairs(keys) do
-		make("UIGradient", {
-			Rotation = 90,
-			Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(130, 110, 120)),
-		}, item.frame)
-		gloss(item.frame, item.frame.Size.X.Offset)
-	end
-end
-
----------------------------------------------------------------- KÉO THẢ, SCALE
-local function clamp(target)
-	local screen, size = gui.AbsoluteSize, target.AbsoluteSize
-	if screen.X <= 0 then return end
-	local p = target.Position
-	target.Position = UDim2.fromOffset(
-		math.clamp(p.X.Offset, 0, math.max(0, screen.X - size.X)),
-		math.clamp(p.Y.Offset, 0, math.max(0, screen.Y - size.Y))
-	)
-end
-
-local drag = nil
-local function makeDraggable(handle, target, onTap)
-	connect(handle.InputBegan, function(input)
-		if drag then return end
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			drag = { input = input, start = input.Position, origin = target.Position,
-				target = target, onTap = onTap, moved = false }
+	for obj in pairs(worldEffects) do
+		if obj.Parent then
+			paintWorldObject(obj)
 		end
-	end)
+	end
 end
 
-local function isDragInput(input, moving)
-	if not drag then return false end
-	if drag.input.UserInputType == Enum.UserInputType.Touch then
-		return input == drag.input -- chỉ theo đúng ngón đã chạm
-	end
-	local wanted = moving and Enum.UserInputType.MouseMovement or Enum.UserInputType.MouseButton1
-	return input.UserInputType == wanted
+local function selectKitSkin(skin)
+	kitSkin = skin
+	refresh()
 end
 
-connect(UserInputService.InputChanged, function(input)
-	if not isDragInput(input, true) then return end
-	local delta = input.Position - drag.start
-	if Vector2.new(delta.X, delta.Y).Magnitude > 6 then drag.moved = true end
-	if drag.moved then
-		drag.target.Position = UDim2.fromOffset(
-			drag.origin.X.Offset + delta.X, drag.origin.Y.Offset + delta.Y)
-		clamp(drag.target)
+local function selectSkin(skin)
+	selected = skin
+	refresh()
+end
+
+---------------------------------------------------------------- WORLD EFFECTS
+local function positionOf(obj)
+	local node = obj
+	while node and node ~= workspace do
+		if node:IsA("BasePart") then
+			return node.Position
+		elseif node:IsA("Attachment") then
+			return node.WorldPosition
+		end
+		node = node.Parent
 	end
-end)
+	return nil
+end
 
-connect(UserInputService.InputEnded, function(input)
-	if not isDragInput(input, false) then return end
-	local finished = drag
-	drag = nil
-	if not finished.moved and finished.onTap then finished.onTap() end
-end)
+local function belongsToCharacter(obj)
+	local model = obj:FindFirstAncestorOfClass("Model")
+	while model do
+		if model:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		model = model:FindFirstAncestorOfClass("Model")
+	end
+	return false
+end
 
-local function rescale()
-	local screen = gui.AbsoluteSize
-	if screen.X <= 0 then return end
-	local scale = math.clamp(math.min(screen.X * 0.45 / 500, screen.Y * 0.55 / 268), 0.55, 1)
-	mainScale.Scale = scale * UI_SIZE
-	miniScale.Scale = math.max(scale, 0.75) * UI_SIZE
+local function isEffect(obj)
+	if obj:IsA("BasePart") then
+		return obj.Material == Enum.Material.Neon or obj.Material == Enum.Material.ForceField
+	end
+	return obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Light")
+		or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") or obj:IsA("Highlight")
+end
+
+-- part của skill nằm trong model có tên Kit (kể cả không phải Neon)
+local function isKitPart(obj)
+	if not (kitSkin and obj:IsA("BasePart")) then
+		return false
+	end
+	local node = obj
+	while node and node ~= workspace do
+		if hasKitName(node.Name) then
+			return true
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+local function onWorldAdded(obj)
+	if not (isEffect(obj) or isKitPart(obj)) then
+		return
+	end
 	task.defer(function()
-		if not closed then clamp(main); clamp(mini) end
-	end)
-end
-connect(gui:GetPropertyChangedSignal("AbsoluteSize"), rescale)
-rescale()
-
-makeDraggable(top, main)
-makeDraggable(mini, mini, function()
-	main.Position = mini.Position
-	mini.Visible = false
-	main.Visible = true
-	task.defer(clamp, main)
-end)
-
-connect(minimize.Activated, function()
-	mini.Position = main.Position
-	main.Visible = false
-	mini.Visible = true
-	drag = nil
-end)
-
-connect(closeButton.Activated, function()
-	gui:Destroy()
-end)
-
----------------------------------------------------------------- NÚT FULL (gọi enable() gốc)
-local function tween(obj, props)
-	TweenService:Create(obj, TweenInfo.new(0.12), props):Play()
-end
-
-connect(full.MouseEnter, function() tween(glowStroke, { Transparency = 0.6 }) end)
-connect(full.MouseLeave, function()
-	tween(glowStroke, { Transparency = 0.82 })
-	tween(fullScale, { Scale = 1 })
-end)
-connect(full.InputBegan, function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1
-		or input.UserInputType == Enum.UserInputType.Touch then
-		tween(fullScale, { Scale = 0.97 })
-	end
-end)
-connect(full.InputEnded, function() tween(fullScale, { Scale = 1 }) end)
-
-local function setTitle(value, sub)
-	fullText.Position = UDim2.fromOffset(108, 16)
-	fullText.TextSize = 32
-	fullText.Text = value
-	subText.Text = sub
-end
-
--- enable() quét nền và chỉ ghi "Xong!" khi quét hết, nên chờ chữ đó mới báo ĐÃ BẬT
-connect(status:GetPropertyChangedSignal("Text"), function()
-	if string.sub(status.Text, 1, 5) == "Xong!" then
-		bang.Visible = false
-		check.Visible = true
-		setTitle('ĐÃ BẬT <font color="#FF2444">FULL</font>', "(bấm = quét lại)")
-	end
-end)
-
-local function press()
-	bang.Visible = true
-	check.Visible = false
-	setTitle("ĐANG QUÉT...", "(chờ một chút)")
-	local ok, err = pcall(enable)
-	if not ok then
-		warn("[Apvp Hub] Fix lag lỗi: " .. tostring(err))
-		setTitle("BỊ LỖI", "(bấm để thử lại)")
-		status.Text = "Lỗi khi fix lag, xem Output (F9)."
-	end
-end
-connect(full.Activated, press)
-
----------------------------------------------------------------- PHÍM, FPS, PING, RAM
-local frames, last = 0, os.clock()
-connect(RunService.RenderStepped, function()
-	local typing = UserInputService:GetFocusedTextBox() ~= nil
-	for _, item in ipairs(keys) do
-		local pressed = not typing and UserInputService:IsKeyDown(item.code)
-		item.frame.BackgroundColor3 = pressed and Color3.fromRGB(150, 14, 45) or C.card
-		item.stroke.Thickness = pressed and 3.5 or 2
-	end
-
-	frames += 1
-	local now = os.clock()
-	if now - last < 1 then return end
-	local fps = math.floor(frames / (now - last) + 0.5)
-	frames, last = 0, now
-
-	local okPing, ping = pcall(function()
-		return math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue())
-	end)
-	local okRam, ram = pcall(function()
-		return math.floor(Stats:GetTotalMemoryUsageMb())
-	end)
-	local pingString = okPing and (ping .. "ms") or "--ms"
-
-	fpsText.Text = "FPS " .. fps
-	pingText.Text = pingString
-	pingText.TextColor3 = (okPing and ping > 200) and C.red or C.white
-	ramText.Text = okRam and (ram .. "MB") or "--MB"
-	miniStats.Text = "FPS " .. fps .. " | " .. pingString
-end)
-
----------------------------------------------------------------- DỌN DẸP
--- Đóng UI: chỉ ngắt phần UI, fix lag vẫn chạy ngầm như bản gốc
-gui.Destroying:Connect(function()
-	closed = true
-	drag = nil
-	for _, c in ipairs(uiConns) do c:Disconnect() end
-	table.clear(uiConns)
-end)
-
--- Chạy lại script: dọn cả UI lẫn logic của bản cũ (giữ như bản gốc)
-env.__BFFullCleanup = function()
-	alive = false
-	active = false
-	scanId = scanId + 1
-	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-	pcall(function() gui:Destroy() end)
-	task.spawn(function()   -- hiện lại các model đang bị ẩn
-		for m, hidden in pairs(cullState) do
-			if hidden then pcall(setHidden, m, false, true) end
+		local character = player.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local position = positionOf(obj)
+		if not (root and position) or belongsToCharacter(obj) then
+			return
+		end
+		if (position - root.Position).Magnitude <= EFFECT_RANGE then
+			worldEffects[obj] = true
+			if current then
+				paintWorldObject(obj)
+			end
 		end
 	end)
 end
 
-if AUTO_START then
-	press()
+local function onCharacterAdded(character)
+	restoreAll()
+	task.wait(1) -- chờ ngoại hình tải xong
+	for _, part in ipairs(character:GetChildren()) do
+		if part:IsA("BasePart") then
+			bodyBase[part] = { color = part.Color, material = part.Material }
+		end
+	end
+end
+
+---------------------------------------------------------------- UI
+local function new(className, props, parent)
+	local inst = Instance.new(className)
+	for k, v in pairs(props) do
+		inst[k] = v
+	end
+	inst.Parent = parent
+	return inst
+end
+
+local function makeButton(parent, text, props)
+	local button = new("TextButton", {
+		Text = text,
+		TextColor3 = Color3.new(1, 1, 1),
+		TextStrokeTransparency = 0.3,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		BackgroundColor3 = rgb(55, 55, 70),
+	}, parent)
+	for k, v in pairs(props) do
+		button[k] = v
+	end
+	new("UICorner", {}, button)
+	return button
+end
+
+local function addGradient(frame, skin)
+	frame.BackgroundColor3 = Color3.new(1, 1, 1)
+	new("UIGradient", { Color = makeSequence(skin) }, frame)
+end
+
+local DARK, CARD, ACCENT = rgb(16, 17, 24), rgb(28, 30, 42), rgb(125, 105, 255)
+
+local function round(obj, radius)
+	new("UICorner", { CornerRadius = UDim.new(0, radius or 10) }, obj)
+end
+
+local function outline(obj, color, thickness)
+	return new("UIStroke", { Color = color, Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, obj)
+end
+
+local function label(parent, text, size, props)
+	local l = new("TextLabel", {
+		Text = text, TextSize = size, Font = Enum.Font.GothamBold,
+		TextColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1,
+	}, parent)
+	for k, v in pairs(props) do
+		l[k] = v
+	end
+	return l
+end
+
+local function makeDraggable(handle, frame)
+	local start, origin
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			start, origin = input.Position, frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					start = nil
+				end
+			end)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if start and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - start
+			frame.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
+		end
+	end)
+end
+
+local cycling, lastCycle = false, 0
+local onSkinChanged = function() end -- buildMenu gán lại để cập nhật xem trước
+
+local function applySkin(skin)
+	selectSkin(skin)
+	onSkinChanged(skin)
+end
+
+local function randomSkin()
+	local skin = SKINS[math.random(#SKINS)]
+	if skin == selected then
+		skin = SKINS[math.random(#SKINS)]
+	end
+	applySkin(skin)
+end
+
+local function toggleCycle(button)
+	cycling = not cycling
+	button.Text = cycling and "Auto cycle: ON" or "Auto cycle: OFF"
+end
+
+local function stepCycle()
+	if cycling and os.clock() - lastCycle >= CYCLE_TIME then
+		lastCycle = os.clock()
+		randomSkin()
+	end
+end
+
+-- tắt script mod màu cũ và xóa UI, hiệu ứng nó để lại
+local function disableOldScripts()
+	for _, child in ipairs(script.Parent:GetChildren()) do
+		if child ~= script and child:IsA("LocalScript") and table.find(OLD_SCRIPT_NAMES, child.Name) then
+			child.Disabled = true
+		end
+	end
+end
+
+local function removeOldUI()
+	for _, gui in ipairs(player:WaitForChild("PlayerGui"):GetChildren()) do
+		if gui.Name == "RecolorMenu" then
+			gui:Destroy()
+		end
+	end
+end
+
+local function removeOldAura()
+	local character = player.Character
+	if not character then
+		return
+	end
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj.Name == "KitAura" then
+			obj:Destroy()
+		end
+	end
+end
+
+local function cleanupOldVersions()
+	task.wait(0.5) -- chờ bản cũ tạo xong UI rồi mới dọn
+	disableOldScripts()
+	removeOldUI()
+	removeOldAura()
+end
+
+local function buildMenu()
+	local gui = new("ScreenGui", { Name = "RecolorMenu", ResetOnSpawn = false, DisplayOrder = 101 }, player:WaitForChild("PlayerGui"))
+	local main = new("Frame", {
+		Size = UDim2.fromOffset(400, 476), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), BackgroundColor3 = DARK,
+	}, gui)
+	round(main, 16)
+	outline(main, ACCENT, 2)
+	new("UIScale", { Scale = math.min(1, workspace.CurrentCamera.ViewportSize.Y / 520) }, main)
+
+	local header = new("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1 }, main)
+	label(header, "COLOR STUDIO", 17, { Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(16, 0), TextXAlignment = Enum.TextXAlignment.Left })
+	makeDraggable(header, main)
+	local close = makeButton(header, "X", { Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -36, 0, 8), BackgroundColor3 = CARD })
+
+	local preview = new("Frame", { Size = UDim2.new(1, -16, 0, 46), Position = UDim2.fromOffset(8, 52), BackgroundColor3 = CARD }, main)
+	round(preview)
+	local previewName = label(preview, "Original", 18, { Size = UDim2.fromScale(1, 1), TextStrokeTransparency = 0, ZIndex = 2 })
+	local previewFill = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = CARD }, preview)
+	round(previewFill)
+
+	local function showPreview(skin)
+		local old = previewFill:FindFirstChildOfClass("UIGradient")
+		if old then
+			old:Destroy()
+		end
+		previewName.Text = skin and skin[1] or "Original"
+		previewFill.BackgroundColor3 = CARD
+		if skin then
+			addGradient(previewFill, skin)
+		end
+	end
+
+	local function makeCard(parent, skin, props)
+		local card = makeButton(parent, "", props)
+		card.BackgroundColor3 = CARD
+		local swatch = new("Frame", { Size = UDim2.new(1, -10, 1, -24), Position = UDim2.fromOffset(5, 5) }, card)
+		round(swatch, 7)
+		addGradient(swatch, skin)
+		label(card, skin[1], 10, { Size = UDim2.new(1, 0, 0, 18), Position = UDim2.new(0, 0, 1, -19) })
+		card.MouseEnter:Connect(function()
+			showPreview(skin)
+		end)
+		return card
+	end
+
+	local strokes = {} -- viền của thẻ đang chọn
+	local function mark(group, card)
+		if strokes[group] then
+			strokes[group]:Destroy()
+		end
+		strokes[group] = card and outline(card, Color3.new(1, 1, 1), 2)
+	end
+
+	local grid = new("ScrollingFrame", {
+		Size = UDim2.new(1, -16, 0, 252), Position = UDim2.fromOffset(8, 107), BackgroundTransparency = 1,
+		BorderSizePixel = 0, ScrollBarThickness = 5, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, main)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingTop = UDim.new(0, 2) }, grid)
+	new("UIGridLayout", { CellSize = UDim2.fromOffset(70, 58), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
+	for i, skin in ipairs(SKINS) do
+		local card = makeCard(grid, skin, { LayoutOrder = i })
+		card.MouseLeave:Connect(function()
+			showPreview(selected)
+		end)
+		card.Activated:Connect(function()
+			selectSkin(skin)
+			mark("main", card)
+			showPreview(skin)
+			if AUTO_HIDE then
+				main.Visible = false
+			end
+		end)
+	end
+
+	for i, skin in ipairs(KIT_SKINS) do
+		local button = makeButton(main, skin[1], { Size = UDim2.fromOffset(124, 30), Position = UDim2.fromOffset(8 + (i - 1) * 130, 368) })
+		addGradient(button, skin)
+		button.Activated:Connect(function()
+			selectKitSkin(skin)
+			mark("kit", button)
+			showPreview(skin)
+		end)
+	end
+	local kitOff = makeButton(main, "Kit: Off", { Size = UDim2.fromOffset(124, 30), Position = UDim2.fromOffset(268, 368), BackgroundColor3 = CARD })
+	kitOff.Activated:Connect(function()
+		selectKitSkin(nil)
+		mark("kit", nil)
+		showPreview(selected)
+	end)
+
+	local reset = makeButton(main, "Original color", { Size = UDim2.new(1, -16, 0, 28), Position = UDim2.fromOffset(8, 404), BackgroundColor3 = CARD })
+	reset.Activated:Connect(function()
+		selectSkin(nil)
+		mark("main", nil)
+		showPreview(nil)
+	end)
+	onSkinChanged = function(skin)
+		mark("main", nil)
+		showPreview(skin)
+	end
+	local half = UDim2.new(0.5, -11, 0, 28)
+	local randomButton = makeButton(main, "Random color", { Size = half, Position = UDim2.fromOffset(8, 440), BackgroundColor3 = ACCENT })
+	randomButton.Activated:Connect(randomSkin)
+	local cycleButton = makeButton(main, "Auto cycle: OFF", { Size = half, Position = UDim2.new(0.5, 3, 0, 440), BackgroundColor3 = CARD })
+	cycleButton.Activated:Connect(function()
+		toggleCycle(cycleButton)
+	end)
+
+	local function toggleMenu()
+		main.Visible = not main.Visible
+	end
+	close.Activated:Connect(toggleMenu)
+	local open = makeButton(gui, "COLOR", { Size = UDim2.fromOffset(60, 26), Position = UDim2.new(0, 10, 0.5, 19), BackgroundColor3 = ACCENT })
+	open.Activated:Connect(toggleMenu)
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if not processed and input.KeyCode == MENU_KEY then
+			toggleMenu()
+		end
+	end)
+end
+
+---------------------------------------------------------------- START
+cleanupOldVersions()
+buildMenu()
+print("[RecolorMod] UI loaded")
+workspace.DescendantAdded:Connect(onWorldAdded)
+player.CharacterAdded:Connect(onCharacterAdded)
+if player.Character then
+	task.spawn(onCharacterAdded, player.Character)
+end
+while true do
+	stepCycle()
+	refresh()
+	task.wait(REFRESH_TIME)
 end
