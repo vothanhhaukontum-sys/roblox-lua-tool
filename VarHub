@@ -1,0 +1,331 @@
+-- VAR HUB - UI DEMO. Chỉ có giao diện, không can thiệp vào game.
+-- Chạy bằng LocalScript trong StarterPlayerScripts (Roblox Studio). RightControl / nút V: ẩn hiện.
+local Players, TS, UIS, Run = game:GetService("Players"), game:GetService("TweenService"), game:GetService("UserInputService"), game:GetService("RunService")
+local DATA = [[
+@Farm
+H:Cày cấp
+D:Chọn vũ khí|Melee,Sword,Blox Fruit,Gun
+D:Tốc độ đánh|Thường,Nhanh,Siêu nhanh
+T:Auto Farm Level
+T:Auto Farm quái gần
+T:Gom quái
+T:Auto Haki
+S:Độ cao khi farm,0,50,20
+H:Mastery và nguyên liệu
+T:Auto Mastery trái
+T:Auto Mastery kiếm
+D:Chọn nguyên liệu|Magma Ore,Leather,Fish Tail,Ectoplasm
+T:Auto Farm nguyên liệu
+H:Boss và rương
+D:Chọn boss|Boss gần nhất,Tất cả boss
+T:Auto Farm Boss
+T:Auto Chest
+@Item
+H:Kiếm và võ
+T:Auto Saber
+T:Auto Godhuman
+T:Auto Soul Guitar
+T:Auto Cursed Dual Katana
+H:Tộc
+T:Auto Race V2
+T:Auto Race V3
+T:Auto Trial V4
+@Sea Event
+H:Ra khơi
+D:Chọn thuyền|Guardian,Sloop,Brigade
+S:Tốc độ thuyền,50,350,200
+T:Auto lái thuyền
+T:Auto Sea Beast
+T:Auto Terrorshark
+T:Auto Leviathan
+T:Tìm Mirage Island
+T:Tìm Kitsune Island
+@Raid
+H:Đột kích
+D:Chọn chip|Flame,Ice,Light,Dark,Dough
+B:Mua chip
+T:Auto Start Raid
+T:Auto Next Island
+T:Kill Aura
+T:Auto Awaken
+@Fruit
+H:Trái ác quỷ
+B:Random trái
+T:Auto Random trái
+T:Auto Store trái
+T:Nhặt trái rơi
+T:Thông báo trái xuất hiện
+@Stats
+H:Cộng điểm tự động
+T:Melee
+T:Defense
+T:Sword
+T:Gun
+T:Blox Fruit
+S:Điểm mỗi lần,1,100,3
+@ESP
+H:Hiển thị
+T:ESP Người chơi
+T:ESP Trái
+T:ESP Rương
+T:ESP Đảo
+T:ESP Boss
+@PvP
+H:Chiến đấu
+D:Chọn mục tiêu|Gần nhất,Máu thấp nhất
+T:Aimbot Skill
+T:Auto Combo
+T:Né chiêu
+S:Vùng ngắm,30,300,120
+H:Di chuyển
+S:Tốc độ chạy,16,200,50
+S:Lực nhảy,50,300,100
+T:Đi trên nước
+T:Infinite Energy
+@Teleport
+H:Đổi biển
+B:Sea 1
+B:Sea 2
+B:Sea 3
+H:Đảo
+D:Chọn đảo|Port Town,Hydra Island,Great Tree,Floating Turtle,Tiki Outpost
+B:Bay đến đảo
+@Shop
+H:Mua nhanh
+B:Geppo
+B:Soru
+B:Buso Haki
+B:Đổi tộc
+B:Reset chỉ số
+@Cài đặt
+H:Server
+B:Đổi server
+B:Vào lại server
+H:Máy
+T:Anti AFK
+T:Giảm đồ họa
+T:Màn hình trắng
+T:Tự lưu cấu hình
+]]
+local rgb, U = Color3.fromRGB, UDim2.fromOffset
+local BG, PANEL, CARD, TXT, SUB, GOLD = rgb(15,15,19), rgb(23,23,29), rgb(33,33,41), rgb(242,242,246), rgb(140,140,155), rgb(255,197,61)
+
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+local function round(o, r) new("UICorner", {CornerRadius = UDim.new(0, r or 8)}, o) return o end
+local function tw(o, t, p, style)
+	local x = TS:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint), p)
+	x:Play()
+	return x
+end
+local function frame(p, color, pos, size) return new("Frame", {BackgroundColor3 = color, BorderSizePixel = 0, Position = pos, Size = size}, p) end
+local function text(p, s, size, pos, dim, color)
+	return new("TextLabel", {BackgroundTransparency = 1, Text = s, TextSize = size, Font = Enum.Font.GothamBold, TextColor3 = color or TXT, Position = pos, Size = dim, TextXAlignment = Enum.TextXAlignment.Left}, p)
+end
+local function btn(p, s, color, pos, size)
+	return round(new("TextButton", {Text = s, AutoButtonColor = false, BackgroundColor3 = color, TextColor3 = TXT, Font = Enum.Font.GothamBold, TextSize = 13, Position = pos, Size = size, BorderSizePixel = 0}, p))
+end
+local function scroller(p, pos, size)
+	local s = new("ScrollingFrame", {BackgroundTransparency = 1, BorderSizePixel = 0, Position = pos, Size = size, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 2, ScrollBarImageColor3 = GOLD}, p)
+	new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, s)
+	return s
+end
+
+local gui = new("ScreenGui", {Name = "VarHubDemo", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, Players.LocalPlayer:WaitForChild("PlayerGui"))
+local view = workspace.CurrentCamera.ViewportSize
+local fit = math.min(1, (view.X - 20) / 560, (view.Y - 20) / 340)
+
+local toast = text(gui, "", 13, UDim2.new(0.5, -130, 0, -40), U(260, 32))
+toast.BackgroundTransparency, toast.BackgroundColor3, toast.TextXAlignment = 0, PANEL, Enum.TextXAlignment.Center
+round(toast)
+local toastId = 0
+local function notify(s)
+	toastId += 1
+	local id = toastId
+	toast.Text = s
+	tw(toast, 0.35, {Position = UDim2.new(0.5, -130, 0, 12)}, Enum.EasingStyle.Back)
+	task.delay(2, function() if id == toastId then tw(toast, 0.3, {Position = UDim2.new(0.5, -130, 0, -40)}) end end)
+end
+
+local main = round(frame(gui, BG, UDim2.fromScale(0.5, 0.5), U(560, 340)), 12)
+main.AnchorPoint, main.Visible = Vector2.new(0.5, 0.5), false
+local scale = new("UIScale", {Scale = 0}, main)
+local glow = new("UIGradient", {Color = ColorSequence.new({ColorSequenceKeypoint.new(0, GOLD), ColorSequenceKeypoint.new(0.5, rgb(60,50,30)), ColorSequenceKeypoint.new(1, GOLD)})}, new("UIStroke", {Thickness = 1.5, Color = Color3.new(1,1,1)}, main))
+local header = frame(main, BG, U(0, 0), UDim2.new(1, 0, 0, 44))
+header.BackgroundTransparency = 1
+text(header, "Var Hub", 18, U(14, 0), U(90, 44), GOLD)
+local count = text(header, "Đang bật: 0", 11, U(102, 0), U(100, 44), SUB)
+local search = round(new("TextBox", {PlaceholderText = "Tìm tính năng...", Text = "", ClearTextOnFocus = false, BackgroundColor3 = CARD, TextColor3 = TXT, PlaceholderColor3 = SUB, Font = Enum.Font.Gotham, TextSize = 12, Position = U(300, 9), Size = U(180, 26)}, header))
+local mini = btn(header, "–", CARD, U(490, 9), U(26, 26))
+local close = btn(header, "✕", CARD, U(522, 9), U(26, 26))
+local body = frame(main, BG, U(0, 44), UDim2.new(1, 0, 1, -44))
+body.BackgroundTransparency = 1
+local side = scroller(body, U(8, 0), UDim2.new(0, 112, 1, -8))
+
+local pages, tabs, rows, current, active = {}, {}, {}, nil, 0
+local function filter()
+	local q = string.lower(search.Text)
+	for _, r in ipairs(rows) do
+		r.f.Visible = q == "" or (r.name ~= nil and string.find(string.lower(r.name), q, 1, true) ~= nil)
+	end
+end
+search:GetPropertyChangedSignal("Text"):Connect(filter)
+
+local function select(i)
+	current = i
+	for n, p in ipairs(pages) do
+		p.Visible = n == i
+		tw(tabs[n], 0.25, {BackgroundColor3 = n == i and GOLD or PANEL, TextColor3 = n == i and BG or SUB})
+	end
+	pages[i].Position = U(128, 24)
+	tw(pages[i], 0.35, {Position = U(128, 0)})
+end
+
+local build = {}
+local function card(page, name, h)
+	local f = round(frame(page, CARD, U(0, 0), UDim2.new(1, -6, 0, h or 36)))
+	f.ClipsDescendants = true
+	table.insert(rows, {f = f, name = name})
+	f.LayoutOrder = #rows
+	return f
+end
+function build.H(page, s)
+	local f = card(page, nil, 22)
+	f.BackgroundTransparency = 1
+	text(f, s, 13, U(4, 0), UDim2.fromScale(1, 1), GOLD)
+end
+function build.T(page, s)
+	local f = card(page, s)
+	text(f, s, 13, U(12, 0), U(300, 36))
+	local sw = btn(f, "", BG, UDim2.new(1, -50, 0, 8), U(40, 20))
+	local knob = round(frame(sw, SUB, U(3, 3), U(14, 14)), 7)
+	local on = false
+	sw.Activated:Connect(function()
+		on = not on
+		active += on and 1 or -1
+		count.Text = "Đang bật: " .. active
+		tw(sw, 0.2, {BackgroundColor3 = on and GOLD or BG})
+		tw(knob, 0.3, {Position = U(on and 23 or 3, 3), BackgroundColor3 = on and BG or SUB}, Enum.EasingStyle.Back)
+		notify(s .. (on and ": bật (demo)" or ": tắt"))
+	end)
+end
+function build.B(page, s)
+	local b = btn(card(page, s), s, CARD, U(0, 0), UDim2.fromScale(1, 1))
+	b.Activated:Connect(function()
+		b.BackgroundColor3 = GOLD
+		tw(b, 0.5, {BackgroundColor3 = CARD})
+		notify(s .. " (demo)")
+	end)
+end
+function build.D(page, spec)
+	local name, list = table.unpack(string.split(spec, "|"))
+	local opts = string.split(list, ",")
+	local f = card(page, name)
+	text(f, name, 13, U(12, 0), U(200, 36))
+	local head = btn(f, opts[1] .. "  ▾", PANEL, UDim2.new(1, -170, 0, 5), U(160, 26))
+	local open = false
+	local function toggle()
+		open = not open
+		tw(f, 0.3, {Size = UDim2.new(1, -6, 0, open and 40 + #opts * 28 or 36)})
+	end
+	head.Activated:Connect(toggle)
+	for i, o in ipairs(opts) do
+		btn(f, o, PANEL, U(10, 10 + i * 28), UDim2.new(1, -20, 0, 24)).Activated:Connect(function()
+			head.Text = o .. "  ▾"
+			toggle()
+		end)
+	end
+end
+function build.S(page, spec)
+	local p = string.split(spec, ",")
+	local name, lo, hi, def = p[1], tonumber(p[2]), tonumber(p[3]), tonumber(p[4])
+	local f = card(page, name, 46)
+	text(f, name, 13, U(12, 4), U(250, 22))
+	local val = text(f, tostring(def), 13, UDim2.new(1, -62, 0, 4), U(50, 22), GOLD)
+	val.TextXAlignment = Enum.TextXAlignment.Right
+	local track = btn(f, "", BG, U(12, 32), UDim2.new(1, -24, 0, 6))
+	local fill = round(frame(track, GOLD, U(0, 0), UDim2.fromScale((def - lo) / (hi - lo), 1)), 3)
+	local drag = false
+	local function set(x)
+		local a = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+		fill.Size = UDim2.fromScale(a, 1)
+		val.Text = tostring(math.floor(lo + (hi - lo) * a + 0.5))
+	end
+	track.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag, page.ScrollingEnabled = true, false set(i.Position.X) end
+	end)
+	UIS.InputChanged:Connect(function(i)
+		if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then set(i.Position.X) end
+	end)
+	UIS.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag, page.ScrollingEnabled = false, true end
+	end)
+end
+
+for line in string.gmatch(DATA, "[^\r\n]+") do
+	if line:sub(1, 1) == "@" then
+		local i = #pages + 1
+		pages[i] = scroller(body, U(128, 0), UDim2.new(1, -134, 1, -8))
+		pages[i].Visible = false
+		tabs[i] = btn(side, line:sub(2), PANEL, U(0, 0), UDim2.new(1, -4, 0, 30))
+		tabs[i].LayoutOrder = i
+		tabs[i].Activated:Connect(function() select(i) end)
+	else
+		build[line:sub(1, 1)](pages[#pages], line:sub(3))
+	end
+end
+
+local open, small = false, false
+local function setOpen(v)
+	open = v
+	if v then main.Visible = true end
+	tw(scale, 0.45, {Scale = v and fit or 0}, v and Enum.EasingStyle.Back or Enum.EasingStyle.Quint).Completed:Connect(function()
+		if not open then main.Visible = false end
+	end)
+end
+mini.Activated:Connect(function()
+	small = not small
+	if not small then body.Visible = true end
+	tw(main, 0.35, {Size = U(560, small and 44 or 340)}).Completed:Connect(function() body.Visible = not small end)
+end)
+close.Activated:Connect(function() setOpen(false) end)
+local orb = btn(gui, "V", GOLD, UDim2.new(0, 14, 0.35, 0), U(46, 46))
+orb.TextColor3, orb.TextSize, orb.Visible = BG, 22, false
+orb.Activated:Connect(function() setOpen(not open) end)
+UIS.InputBegan:Connect(function(i, typing)
+	if not typing and orb.Visible and i.KeyCode == Enum.KeyCode.RightControl then setOpen(not open) end
+end)
+
+local from, origin
+header.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then from, origin = i.Position, main.Position end
+end)
+UIS.InputChanged:Connect(function(i)
+	if from and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		local d = i.Position - from
+		main.Position = origin + U(d.X, d.Y)
+	end
+end)
+UIS.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then from = nil end
+end)
+Run.RenderStepped:Connect(function() glow.Rotation = (os.clock() * 80) % 360 end)
+
+-- intro
+local intro = frame(gui, Color3.new(0, 0, 0), U(0, 0), UDim2.fromScale(1, 1))
+intro.BackgroundTransparency = 0.3
+local logo = text(intro, "VAR HUB", 1, UDim2.new(0.5, -150, 0.5, -60), U(300, 80), GOLD)
+logo.TextXAlignment, logo.Font = Enum.TextXAlignment.Center, Enum.Font.GothamBlack
+tw(logo, 0.8, {TextSize = 52}, Enum.EasingStyle.Back)
+local bar = frame(intro, CARD, UDim2.new(0.5, -120, 0.5, 34), U(240, 4))
+tw(frame(bar, GOLD, U(0, 0), UDim2.fromScale(0, 1)), 1.8, {Size = UDim2.fromScale(1, 1)}).Completed:Wait()
+task.wait(0.2)
+intro:Destroy()
+orb.Visible = true
+select(1)
+setOpen(true)
+notify("Var Hub đã sẵn sàng (bản demo UI)")
