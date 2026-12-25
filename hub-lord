@@ -1,0 +1,166 @@
+-- =========================================================
+-- MOCK HUB (UI & State Simulator - Không phải script exploit)
+-- Dùng để test luồng trạng thái, toggle, debounce & GUI cleanup
+-- =========================================================
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- Xóa bản cũ nếu chạy lại (tránh trùng GUI)
+local OLD_NAME = "MockSeaHub_UI"
+if playerGui:FindFirstChild(OLD_NAME) then
+	playerGui[OLD_NAME]:Destroy()
+end
+
+local Hub = {
+	Name = "SEA SIMULATOR HUB",
+	Version = "v1.0-mock",
+	Config = {
+		AutoQuest = false,
+		FastAttack = false,
+		SelectedSea = "Sea 3",
+		AttackDelay = 0.25,
+	},
+	Stats = {
+		SimulatedBelly = 0,
+		SimulatedExp = 0,
+		Ticks = 0,
+	},
+	Connections = {},
+	Running = true,
+}
+
+local function logMsg(tag, text)
+	print(string.format("[%s][%s] %s", Hub.Name, tag, text))
+end
+
+-- ---------------- UI (ScreenGui tối giản) ----------------
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = OLD_NAME
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.fromOffset(340, 230)
+mainFrame.Position = UDim2.fromOffset(30, 80)
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = mainFrame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -40, 0, 36)
+title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Font = Enum.Enum.Font.GothamBold
+title.TextSize = 14
+title.TextColor3 = Color3.fromRGB(235, 240, 255)
+title.Text = Hub.Name .. "  " .. Hub.Version
+title.Parent = mainFrame
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(28, 28)
+closeBtn.Position = UDim2.new(1, -34, 0, 4)
+closeBtn.BackgroundColor3 = Color3.fromRGB(160, 50, 60)
+closeBtn.Text = "X"
+closeBtn.Font = Enum.Enum.Font.GothamBold
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Parent = mainFrame
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -24, 0, 64)
+statusLabel.Position = UDim2.fromOffset(12, 154)
+statusLabel.BackgroundColor3 = Color3.fromRGB(13, 15, 20)
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextYAlignment = Enum.TextYAlignment.Top
+statusLabel.Font = Enum.Enum.Font.Code
+statusLabel.TextSize = 12
+statusLabel.TextColor3 = Color3.fromRGB(140, 220, 170)
+statusLabel.Text = "Status: Idle"
+statusLabel.Parent = mainFrame
+
+local function makeToggle(text, yPos, key)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -24, 0, 34)
+	btn.Position = UDim2.fromOffset(12, yPos)
+	btn.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
+	btn.Font = Enum.Enum.Font.GothamSemibold
+	btn.TextSize = 13
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Text = text .. ": OFF"
+	btn.Parent = mainFrame
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 6)
+	c.Parent = btn
+
+	btn.MouseButton1Click:Connect(function()
+		Hub.Config[key] = not Hub.Config[key]
+		local state = Hub.Config[key] and "ON" or "OFF"
+		btn.Text = text .. ": " .. state
+		btn.BackgroundColor3 = Hub.Config[key]
+			and Color3.fromRGB(45, 115, 85)
+			or Color3.fromRGB(36, 40, 52)
+		logMsg("TOGGLE", key .. " -> " .. state)
+	end)
+end
+
+makeToggle("Auto Quest (Sim)", 46, "AutoQuest")
+makeToggle("Fast Attack (Sim)", 88, "FastAttack")
+
+-- ---------------- Mock Loop ----------------
+local accumulator = 0
+local heartbeatConn = RunService.Heartbeat:Connect(function(dt)
+	if not Hub.Running then return end
+	accumulator += dt
+
+	if accumulator >= Hub.Config.AttackDelay then
+		accumulator = 0
+		Hub.Stats.Ticks += 1
+
+		if Hub.Config.FastAttack then
+			Hub.Stats.SimulatedExp += 15
+		end
+		if Hub.Config.AutoQuest and (Hub.Stats.Ticks % 4 == 0) then
+			Hub.Stats.SimulatedBelly += 250
+		end
+
+		statusLabel.Text = string.format(
+			"Sea: %s | Tick: %d\nSim EXP: %d | Sim Belly: %d\nAutoQuest=%s | FastAtk=%s",
+			Hub.Config.SelectedSea,
+			Hub.Stats.Ticks,
+			Hub.Stats.SimulatedExp,
+			Hub.Stats.SimulatedBelly,
+			tostring(Hub.Config.AutoQuest),
+			tostring(Hub.Config.FastAttack)
+		)
+	end
+end)
+table.insert(Hub.Connections, heartbeatConn)
+
+-- Cleanup gọn gàng
+local function cleanup()
+	Hub.Running = false
+	for _, conn in ipairs(Hub.Connections) do
+		conn:Disconnect()
+	end
+	table.clear(Hub.Connections)
+	if screenGui then
+		screenGui:Destroy()
+	end
+	logMsg("CLEANUP", "Đã gỡ UI và ngắt kết nối.")
+end
+
+closeBtn.MouseButton1Click:Connect(cleanup)
+screenGui.Destroying:Connect(function()
+	Hub.Running = false
+end)
+
+logMsg("INIT", "Mock Hub đã sẵn sàng (không có tác động game thật).")
